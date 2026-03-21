@@ -150,14 +150,14 @@ export class Coremachine<T extends MachineConfig<any, any>> extends Duplex<
           lastState = await this._core.get(this._core.length - 1);
           this._state = lastState.state;
           this._context = lastState.context;
+        }
 
-          const currentState = this._machine.states[this._state];
-          if (currentState?.on.start?.target) {
-            this._state = currentState.on.start.target;
-          }
-          if (currentState?.on.start?.action) {
-            await currentState.on.start.action(this._context, this._state);
-          }
+        const currentState = this._machine.states[this._state];
+        if (currentState?.on.enter?.target) {
+          this._state = currentState.on.enter.target;
+        }
+        if (currentState?.on.enter?.action) {
+          await currentState.on.enter.action(this._context, this._state);
         }
 
         if (this._eager) {
@@ -206,12 +206,24 @@ export class Coremachine<T extends MachineConfig<any, any>> extends Duplex<
       );
     }
 
+    if (currentState.on.exit?.action) {
+      await currentState.on.exit.action(this._context, this._state);
+    }
+
     await transition.action(this._context, value);
     await this._core.append({
       state: transition.target || this._state,
       context: this._context,
     });
     this._state = (transition.target as ExtractStates<T>) || this._state;
+
+    // handle enter action if exists in state definition
+    if (this._machine.states[this._state].on.enter?.action) {
+      await this._machine.states[this._state].on.enter.action(
+        this._context,
+        this._state,
+      );
+    }
 
     // @ts-ignore
     this.push({
