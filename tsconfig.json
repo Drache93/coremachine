@@ -23,6 +23,6 @@
       "./node_modules/holepunch-types/@types",
     ],
   },
-  "include": ["index.ts", "test-types.ts", "test-runtime.ts", "demo.ts"],
+  "include": ["index.ts"],
   "exclude": ["node_modules", "build", "dist"],
 }

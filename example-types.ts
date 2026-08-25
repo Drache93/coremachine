@@ -1,89 +1,124 @@
-import { createMachine, Coremachine, Infer } from "./index";
+import { createMachine, Coremachine, assign, and, not } from "./index";
 
-// Demo: Creating a typed state machine
+type Todo = { id: string; text: string; completed: boolean };
+type Filter = "all" | "active" | "completed";
+
+type TodoContext = {
+  todos: Todo[];
+  filter: Filter;
+  error: string;
+  savedAt: number;
+};
+
+const initialContext: TodoContext = {
+  todos: [],
+  filter: "all",
+  error: "",
+  savedAt: 0,
+};
+
 const todoMachine = createMachine({
-  initial: "idle" as const,
-  context: {
-    todos: [] as Array<{ id: string; text: string; completed: boolean }>,
-    filter: "all" as "all" | "active" | "completed",
-    user: {
-      id: "",
-      name: "",
-      preferences: {
-        theme: "light" as "light" | "dark",
-        autoSave: true,
-      },
+  initial: "idle",
+  context: initialContext,
+  types: {} as {
+    events: {
+      "todo.add": { text: string };
+      "todo.toggle": { id: string };
+      "todo.setFilter": { filter: Filter };
+      "todo.submit": undefined;
+      "todo.clear": undefined;
+    };
+  },
+  guards: {
+    isEmpty: ({ context }) => context.todos.length === 0,
+    isBusy: () => false,
+  },
+  actions: {
+    log: ({ params }) => console.log(params),
+  },
+  actors: {
+    save: async ({ input }: { input: { todos: Todo[] } }) => {
+      return { count: input.todos.length };
+    },
+  },
+  on: {
+    "todo.clear": {
+      target: "idle",
+      actions: assign({ todos: () => [], error: () => "" }),
     },
   },
   states: {
     idle: {
+      tags: ["isIdle"],
       on: {
-        ADD_TODO: {
+        "todo.add": {
           target: "idle",
-          action: (ctx, todo: { text: string }) => {
-            // ctx is fully typed! IntelliSense will work perfectly here
-            ctx.todos.push({
-              id: Math.random().toString(),
-              text: todo.text,
-              completed: false,
-            });
+          actions: assign({
+            todos: ({ context, event }) => [
+              ...context.todos,
+              { id: Math.random().toString(), text: event.value.text, completed: false },
+            ],
+          }),
+        },
+        "todo.toggle": {
+          target: "idle",
+          actions: ({ context, event }) => {
+            const todo = context.todos.find((t) => t.id === event.value.id);
+            if (todo) todo.completed = !todo.completed;
           },
         },
-        TOGGLE_TODO: {
+        "todo.setFilter": {
           target: "idle",
-          action: (ctx, todoId: string) => {
-            const todo = ctx.todos.find((t) => t.id === todoId);
-            if (todo) {
-              todo.completed = !todo.completed;
-            }
-          },
+          actions: assign({ filter: ({ event }) => event.value.filter }),
         },
-        SET_FILTER: {
+        "todo.submit": [
+          { guard: and(["isEmpty", not("isBusy")]), target: "error" },
+          { target: "saving" },
+        ],
+      },
+    },
+    saving: {
+      tags: ["isSaving"],
+      invoke: {
+        src: "save",
+        input: ({ context }) => ({ todos: context.todos }),
+        onDone: {
           target: "idle",
-          action: (ctx, filter: "all" | "active" | "completed") => {
-            ctx.filter = filter;
-          },
+          actions: assign({ savedAt: () => Date.now() }),
         },
-        LOGIN_USER: {
-          target: "idle",
-          action: (ctx, user: { id: string; name: string }) => {
-            ctx.user.id = user.id;
-            ctx.user.name = user.name;
-          },
-        },
-        UPDATE_THEME: {
-          target: "idle",
-          action: (ctx, theme: "light" | "dark") => {
-            ctx.user.preferences.theme = theme;
-          },
+        onError: {
+          target: "error",
+          actions: [
+            { type: "log", params: "save failed" },
+            assign({ error: () => "save failed" }),
+          ],
         },
       },
+    },
+    error: {
+      tags: ["hasError"],
+      entry: {
+        type: "log",
+        params: ({ context }: { context: TodoContext }) =>
+          `error: ${context.error}`,
+      },
+      always: [{ guard: not("isEmpty"), target: "idle" }],
     },
   },
 });
 
-// Extract action signatures for external use
-type TodoActions = Infer<typeof todoMachine>;
-// This will be:
-// {
-//   ADD_TODO: { text: string };
-//   TOGGLE_TODO: string;
-//   SET_FILTER: 'all' | 'active' | 'completed';
-//   LOGIN_USER: { id: string; name: string };
-//   UPDATE_THEME: 'light' | 'dark';
-// }
-
-// Function that safely works with the machine
 function createTodoHelper(coremachine: Coremachine<typeof todoMachine>) {
-  const currentState = coremachine.state;
-
   return {
-    addTodo: (text: string) => coremachine.action("ADD_TODO", { text }),
+    addTodo: (text: string) => coremachine.action("todo.add", { text }),
 
-    toggleTodo: (id: string) => coremachine.action("TOGGLE_TODO", id),
+    toggleTodo: (id: string) => coremachine.action("todo.toggle", { id }),
 
-    setFilter: (filter: "all" | "active" | "completed") =>
-      coremachine.action("SET_FILTER", filter),
+    setFilter: (filter: Filter) =>
+      coremachine.action("todo.setFilter", { filter }),
+
+    submit: () => coremachine.action("todo.submit"),
+
+    clear: () => coremachine.action("todo.clear"),
 
     getFilteredTodos: () => {
       const { todos, filter } = coremachine.context;
@@ -97,7 +132,6 @@ function createTodoHelper(coremachine: Coremachine<typeof todoMachine>) {
       }
     },
 
-    // Type-safe access to context
     getStats: () => ({
       total: coremachine.context.todos.length,
       completed: coremachine.context.todos.filter((t) => t.completed).length,
@@ -106,4 +140,4 @@ function createTodoHelper(coremachine: Coremachine<typeof todoMachine>) {
   };
 }
 
-export { todoMachine, createTodoHelper, type TodoActions };
+export { todoMachine, createTodoHelper };
