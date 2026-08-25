@@ -1,76 +1,73 @@
 import Corestore from "corestore";
-import { Coremachine, createMachine } from "./dist/index.js";
+import fs from "node:fs";
+import os from "node:os";
+import { Coremachine, createMachine, assign } from "./dist/index.js";
 
 const todoMachine = createMachine({
   initial: "idle",
-  context: {
-    todos: [],
-    filter: "all",
-    user: {
-      id: "",
-      name: "",
-      preferences: {
-        theme: "light",
-        autoSave: true,
-      },
-    },
+  context: { todos: [], filter: "all" },
+  guards: {
+    isEmpty: ({ context }) => context.todos.length === 0,
+  },
+  actors: {
+    save: async ({ input }) => ({ saved: input.todos.length }),
   },
   states: {
     idle: {
+      tags: ["isIdle"],
       on: {
-        ADD_TODO: {
+        "todo.add": {
           target: "idle",
-          action: (ctx, todo) => {
-            // ctx is fully typed! IntelliSense will work perfectly here
-            ctx.todos.push({
-              id: Math.random().toString(),
-              text: todo.text,
-              completed: false,
-            });
-          },
+          actions: assign({
+            todos: ({ context, event }) => [
+              ...context.todos,
+              { id: Math.random().toString(), text: event.value.text, completed: false },
+            ],
+          }),
         },
-        TOGGLE_TODO: {
-          target: "idle",
-          action: (ctx, todoId) => {
-            const todo = ctx.todos.find((t) => t.id === todoId);
-            if (todo) {
-              todo.completed = !todo.completed;
-            }
-          },
-        },
-        SET_FILTER: {
-          target: "idle",
-          action: (ctx, filter) => {
-            ctx.filter = filter;
-          },
-        },
-        LOGIN_USER: {
-          target: "idle",
-          action: (ctx, user) => {
-            ctx.user.id = user.id;
-            ctx.user.name = user.name;
-          },
-        },
-        UPDATE_THEME: {
-          target: "idle",
-          action: (ctx, theme) => {
-            ctx.user.preferences.theme = theme;
-          },
-        },
+        "todo.submit": [
+          { guard: "isEmpty", target: "idle" },
+          { target: "saving" },
+        ],
+      },
+    },
+    saving: {
+      tags: ["isSaving"],
+      invoke: {
+        src: "save",
+        input: ({ context }) => ({ todos: context.todos }),
+        onDone: { target: "idle" },
+        onError: { target: "idle" },
       },
     },
   },
 });
 
-const store = new Corestore("./store1");
-const coremachine = new Coremachine(
+const store = new Corestore(fs.mkdtempSync(os.tmpdir() + "/cm-"));
+const cm = new Coremachine(
   store.get({ name: "coremachine", valueEncoding: "json" }),
   todoMachine,
 );
 
-coremachine.on("data", (data) => {
-  // every time you run this script you'll see more todos!
-  console.log("state changed!", data);
+cm.on("data", (msg) => {
+  console.log("state changed!", msg);
 });
 
-coremachine.write({ action: "ADD_TODO", value: { todo: { text: "hello!" } } });
+function settles(state) {
+  return new Promise((resolve) => {
+    const onData = (msg) => {
+      if (msg.state !== state) return;
+      cm.off("data", onData);
+      resolve(msg);
+    };
+    cm.on("data", onData);
+  });
+}
+
+await cm.action("todo.add", { text: "hello!" });
+
+const saved = settles("idle");
+await cm.action("todo.submit");
+await saved;
+
+await cm.destroy();
